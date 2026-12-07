@@ -232,7 +232,10 @@ namespace E_Commerce
 					)
 				)
 			);
-			builder.Services.AddHangfireServer();
+			builder.Services.AddHangfireServer(o =>
+			{
+				o.WorkerCount = 2;
+			});
 			builder.Services.AddCors(options =>
 			{
 				options.AddPolicy(

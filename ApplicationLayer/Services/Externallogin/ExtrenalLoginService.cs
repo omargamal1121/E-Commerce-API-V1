@@ -1,4 +1,3 @@
-using CloudinaryDotNet;
 using Application.DtoModels.AccountDtos;
 using Application.DtoModels.TokenDtos;
 using Application.Interfaces;

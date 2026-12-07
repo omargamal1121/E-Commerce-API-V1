@@ -11,9 +11,6 @@
     <DockerfileContext>.</DockerfileContext>
   </PropertyGroup>
 	<ItemGroup>
-		<!-- Core -->
-		<PackageReference Include="CloudinaryDotNet" Version="1.27.6" />
-
 		<!-- Hangfire -->
 		<PackageReference Include="Hangfire.AspNetCore" Version="1.8.18" />
 		<PackageReference Include="Hangfire.MySqlStorage" Version="2.0.3" />

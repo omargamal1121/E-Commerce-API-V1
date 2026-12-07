@@ -43,9 +43,6 @@ namespace Application.Services.OrderServices
         private readonly IProductVariantCommandService _productVariantCommandService;
         private readonly ICartMapper _cartmapper;
         private readonly IPromoCodeService _promoCodeService;
-        
-
-        private static readonly ConcurrentDictionary<int, SemaphoreSlim> _variantLocks = new();
 
         public OrderCommandService(
             ICartRepository cartRepository,
@@ -102,11 +99,6 @@ namespace Application.Services.OrderServices
         {
             if (disposing)
             {
-                foreach (var lockPair in _variantLocks)
-                {
-                    lockPair.Value?.Dispose();
-                }
-                _variantLocks.Clear();
             }
         }
 

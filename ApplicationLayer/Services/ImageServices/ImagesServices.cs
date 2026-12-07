@@ -1,4 +1,5 @@
 using Application.DtoModels.ImageDtos;
+using Application.Exceptions;
 using Application.Interfaces;
 using Application.Services.AdminOperationServices;
 using Application.Services.EmailServices;
@@ -9,6 +10,7 @@ using Infrastructure.Interfaces;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Application.Services.ImageServices
 {
@@ -22,8 +24,9 @@ namespace Application.Services.ImageServices
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly IBackgroundJobClient _backgroundJobClient;
         private readonly IImageStorageService _imageStorageService;
+        private readonly ImageProcessingOptions _processingOptions;
 
-        private int MaxFileSize => _configuration.GetValue<int>("Security:FileUpload:MaxFileSizeMB", 15) * 1024 * 1024;
+        private int MaxFileSize => _configuration.GetValue<int>("Security:FileUpload:MaxFileSizeMB", 3) * 1024 * 1024;
         private string[] AllowedExtensions => _configuration.GetSection("Security:FileUpload:AllowedExtensions").Get<string[]>()
             ?? new[] { ".jpg", ".jpeg", ".png", ".webp" };
 
@@ -35,7 +38,8 @@ namespace Application.Services.ImageServices
             ILogger<ImagesServices> logger,
             IConfiguration configuration,
             IUnitOfWork unitOfWork,
-            IAdminOpreationServices adminOpreationServices)
+            IAdminOpreationServices adminOpreationServices,
+            IOptions<ImageProcessingOptions>? processingOptions = null)
         {
             _errorNotificationService = errorNotificationService;
             _backgroundJobClient = backgroundJobClient;
@@ -45,6 +49,7 @@ namespace Application.Services.ImageServices
             _configuration = configuration;
             _unitOfWork = unitOfWork;
             _adminOpreationServices = adminOpreationServices;
+            _processingOptions = processingOptions?.Value ?? new ImageProcessingOptions();
         }
 
         public bool IsValidExtension(string extension) =>
@@ -71,15 +76,13 @@ namespace Application.Services.ImageServices
         {
             _logger.LogInformation("Saving {ImageType} image to {Folder}", isMain ? "main" : "regular", folderName);
 
-            if (image == null || image.Length == 0)
-                return Result<Image>.Fail("Image is null or empty");
+            long maxFileSize = _processingOptions.MaxFileSizeBytes > 0
+                ? _processingOptions.MaxFileSizeBytes
+                : ImageUploadValidator.DefaultMaxFileSizeBytes;
 
-            //if (image.Length > MaxFileSize)
-            //    return Result<Image>.Fail($"File size must not exceed {MaxFileSize / (1024 * 1024)}MB");
-
-            string extension = Path.GetExtension(image.FileName);
-            if (!IsValidExtension(extension))
-                return Result<Image>.Fail($"Invalid extension. Allowed: {string.Join(", ", AllowedExtensions)}");
+            string? validationError = ImageUploadValidator.ValidateFormFile(image, maxFileSize);
+            if (validationError != null)
+                return Result<Image>.Fail(validationError, 400);
 
             try
             {
@@ -96,7 +99,7 @@ namespace Application.Services.ImageServices
                     Folder = folderName,
                     Url = uploadResult.Url,
                     FileSize = uploadResult.SizeInBytes,
-                    FileType = "image/webp",
+                    FileType = _processingOptions.EnableProcessing ? "image/webp" : (image.ContentType ?? "image/jpeg"),
                     Width = uploadResult.Width,
                     Height = uploadResult.Height,
                     IsMain = isMain
@@ -120,6 +123,11 @@ namespace Application.Services.ImageServices
 
                 _logger.LogInformation("Image saved successfully: {Url}", savedImage.Url);
                 return Result<Image>.Ok(savedImage);
+            }
+            catch (ImageValidationException ex)
+            {
+                _logger.LogWarning(ex, "Image validation failed for {Folder}: {Message}", folderName, ex.Message);
+                return Result<Image>.Fail(ex.Message, 400);
             }
             catch (Exception ex)
             {
@@ -159,8 +167,16 @@ namespace Application.Services.ImageServices
         {
             _logger.LogInformation("Saving {Count} images to {Folder}", images?.Count, folderName);
 
-            if (images == null || images.Count == 0)
-                return Result<List<Image>>.Fail("Images are null or empty");
+            if (images == null)
+                return Result<List<Image>>.Fail("At least one image is required.", 400);
+
+            int maxBatch = _processingOptions.MaxImagesPerBatch > 0
+                ? _processingOptions.MaxImagesPerBatch
+                : ImageUploadValidator.DefaultMaxImagesPerBatch;
+
+            string? batchError = ImageUploadValidator.ValidateBatchCount(images.Count, maxBatch);
+            if (batchError != null)
+                return Result<List<Image>>.Fail(batchError, 400);
 
 			var savedImages = new List<Image>();
 			var errors = new List<string>();

@@ -39,6 +39,10 @@ namespace Application.Services.ImageServices
                 .ValidateDataAnnotations()
                 .ValidateOnStart();
 
+            // 1b. Configure ImageProcessingOptions (EnableProcessing defaults to false)
+            services.AddOptions<ImageProcessingOptions>()
+                .Bind(configuration.GetSection(ImageProcessingOptions.SectionName));
+
             // 2. Register ImageKitClient as a Singleton
             services.AddSingleton<ImageKitClient>(sp =>
             {

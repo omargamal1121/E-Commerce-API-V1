@@ -25,6 +25,7 @@ namespace Application.Services.ImageServices
         private readonly IImageKitClient _imageKitClient;
         private readonly IImageCompressor _compressor;
         private readonly ImageKitSettings _settings;
+        private readonly ImageProcessingOptions _processingOptions;
         private readonly ILogger<ImageKitStorageService> _logger;
         private readonly int TargetSize = 1600;
 
@@ -45,12 +46,14 @@ namespace Application.Services.ImageServices
             IImageKitClient imageKitClient,
             IImageCompressor compressor,
             IOptions<ImageKitSettings> settings,
-            ILogger<ImageKitStorageService> logger)
+            ILogger<ImageKitStorageService> logger,
+            IOptions<ImageProcessingOptions>? processingOptions = null)
         {
             _imageKitClient = imageKitClient ?? throw new System.ArgumentNullException(nameof(imageKitClient));
             _compressor = compressor ?? throw new System.ArgumentNullException(nameof(compressor));
             _settings = settings?.Value ?? throw new System.ArgumentNullException(nameof(settings));
             _logger = logger ?? throw new System.ArgumentNullException(nameof(logger));
+            _processingOptions = processingOptions?.Value ?? new ImageProcessingOptions();
         }
 
         public async Task<ImageUploadResult> UploadAsync(
@@ -80,50 +83,74 @@ namespace Application.Services.ImageServices
                 image.Position = 0;
             }
 
-            // 3. Detect and validate image format
-            SixLabors.ImageSharp.ImageInfo? imageInfo;
-            try
+            Stream uploadStream = image;
+            MemoryStream? compressedStream = null;
+            string safeFileName;
+
+            if (_processingOptions.EnableProcessing)
             {
-                imageInfo = await SixLabors.ImageSharp.Image.IdentifyAsync(image, ct);
+                // 3. Detect and validate image format via ImageSharp
+                SixLabors.ImageSharp.ImageInfo? imageInfo;
+                try
+                {
+                    imageInfo = await SixLabors.ImageSharp.Image.IdentifyAsync(image, ct);
+                }
+                catch (SixLabors.ImageSharp.UnknownImageFormatException ex)
+                {
+                    throw new ImageValidationException("Unsupported image format. The file is not a valid image.", ex);
+                }
+                catch (SixLabors.ImageSharp.InvalidImageContentException ex)
+                {
+                    throw new ImageValidationException("The file contains invalid image data.", ex);
+                }
+
+                if (imageInfo == null || !AllowedMimeTypes.Contains(imageInfo.Metadata.DecodedImageFormat?.DefaultMimeType ?? string.Empty))
+                {
+                    string detected = imageInfo?.Metadata.DecodedImageFormat?.Name ?? "Unknown";
+                    throw new ImageValidationException($"Unsupported image format: '{detected}'. Only JPEG, PNG, and WebP are allowed.");
+                }
+
+                // 4. Enforce pixel limit to prevent very large canvas decode
+                if ((long)imageInfo.Width * imageInfo.Height > MaxPixels)
+                {
+                    throw new ImageValidationException(
+                        "Image dimensions are too large. Maximum is about 8 megapixels (e.g. 3264x2448).");
+                }
+
+                // Reset stream position after IdentifyAsync so the compressor reads from the start
+                if (image.CanSeek)
+                {
+                    image.Position = 0;
+                }
+
+                var options = new ImageCompressionOptions
+                {
+                    MaxWidth = TargetSize,
+                    Quality = 80,
+                    RemoveMetadata = true,
+                };
+
+                compressedStream = (MemoryStream)await _compressor.CompressAsync(image, options, ct);
+                uploadStream = compressedStream;
+                safeFileName = $"{System.Guid.NewGuid():N}.webp";
             }
-            catch (SixLabors.ImageSharp.UnknownImageFormatException ex)
+            else
             {
-                throw new ImageValidationException("Unsupported image format. The file is not a valid image.", ex);
-            }
-            catch (SixLabors.ImageSharp.InvalidImageContentException ex)
-            {
-                throw new ImageValidationException("The file contains invalid image data.", ex);
+                // Validate magic bytes using only the first 12 bytes without decoding pixels
+                ImageUploadValidator.ValidateStreamMagicBytes(image, originalFileName);
+                if (image.CanSeek)
+                {
+                    image.Position = 0;
+                }
+
+                string ext = Path.GetExtension(originalFileName);
+                if (string.IsNullOrWhiteSpace(ext) || !ImageUploadValidator.AllowedExtensions.Contains(ext))
+                {
+                    ext = ".jpg";
+                }
+                safeFileName = $"{System.Guid.NewGuid():N}{ext.ToLowerInvariant()}";
             }
 
-            if (imageInfo == null || !AllowedMimeTypes.Contains(imageInfo.Metadata.DecodedImageFormat?.DefaultMimeType ?? string.Empty))
-            {
-                string detected = imageInfo?.Metadata.DecodedImageFormat?.Name ?? "Unknown";
-                throw new ImageValidationException($"Unsupported image format: '{detected}'. Only JPEG, PNG, and WebP are allowed.");
-            }
-
-            // 4. Enforce pixel limit to prevent very large canvas decode
-            if ((long)imageInfo.Width * imageInfo.Height > MaxPixels)
-            {
-                throw new ImageValidationException(
-                    "Image dimensions are too large. Maximum is about 8 megapixels (e.g. 3264x2448).");
-            }
-
-            // Reset stream position after IdentifyAsync so the compressor reads from the start
-            if (image.CanSeek)
-            {
-                image.Position = 0;
-            }
-
-            var options = new ImageCompressionOptions
-            {
-                MaxWidth = TargetSize,
-                Quality = 80,
-                RemoveMetadata = true,
-            };
-
-            using var compressedStream = await _compressor.CompressAsync(image, options, ct);
-
-            string safeFileName = $"{System.Guid.NewGuid():N}.webp";
             string targetFolder = string.IsNullOrWhiteSpace(folder)
                 ? _settings.DefaultFolder
                 : "/" + folder.Trim().Trim('/');
@@ -132,7 +159,7 @@ namespace Application.Services.ImageServices
             {
                 var uploadParams = new FileUploadParams
                 {
-                    File = compressedStream,
+                    File = uploadStream,
                     FileName = safeFileName,
                     Folder = targetFolder,
                     UseUniqueFileName = true
@@ -164,6 +191,10 @@ namespace Application.Services.ImageServices
             {
                 _logger.LogError(ex, "Unexpected error uploading image to ImageKit: {Message}", ex.Message);
                 throw new ImageStorageException($"Unexpected error uploading image: {ex.Message}", ex);
+            }
+            finally
+            {
+                compressedStream?.Dispose();
             }
         }
 

@@ -139,7 +139,8 @@ namespace Application.Services.ProductServices
 				{
 					_logger.LogWarning("AddProductImagesAsync: Failed to save images for productId: {ProductId}", productId);
 					await transaction.RollbackAsync();
-					return Result<List<ImageDto>>.Fail("Failed to save images", 500, saveResult.Warnings);
+					int statusCode = saveResult.StatusCode is >= 400 and < 500 ? saveResult.StatusCode : 500;
+					return Result<List<ImageDto>>.Fail(saveResult.Message ?? "Failed to save images", statusCode, saveResult.Warnings);
 				}
 
 			

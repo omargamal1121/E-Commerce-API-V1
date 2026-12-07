@@ -46,8 +46,8 @@ namespace E_Commerce
 {
 	public class Program
 	{
-		// Maximum request body size: 6 MB (matches web.config maxAllowedContentLength)
-		private const long MaxBodyBytes = 6 * 1024 * 1024;
+		// Maximum request body size: 16 MB (5 images * 3 MB + multipart overhead; matches web.config maxAllowedContentLength)
+		private const long MaxBodyBytes = 16 * 1024 * 1024;
 
 		public static async Task Main(string[] args)
 		{
@@ -58,8 +58,11 @@ namespace E_Commerce
 			});
 
 			// Configure ImageSharp memory allocator to cap memory usage (80 MB for low-RAM hosting)
-			SixLabors.ImageSharp.Configuration.Default.MemoryAllocator = MemoryAllocator.Create(
-				new MemoryAllocatorOptions { AllocationLimitMegabytes = 80 });
+			if (builder.Configuration.GetValue<bool>("Images:EnableProcessing"))
+			{
+				SixLabors.ImageSharp.Configuration.Default.MemoryAllocator = MemoryAllocator.Create(
+					new MemoryAllocatorOptions { AllocationLimitMegabytes = 80 });
+			}
 
 			// Configure request body size limits for Kestrel
 			builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = MaxBodyBytes);
@@ -91,11 +94,11 @@ namespace E_Commerce
 				options.SerializerOptions.Converters.Clear(); 
 			});
 			Log.Logger = new LoggerConfiguration()
-			.MinimumLevel.Information()
-			.MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
-			.MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Warning)
-			.MinimumLevel.Override("System.Net.Http.HttpClient", Serilog.Events.LogEventLevel.Warning)
-			.MinimumLevel.Override("Hangfire", Serilog.Events.LogEventLevel.Warning)
+			//.MinimumLevel.Information()
+			//.MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
+			//.MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Warning)
+			//.MinimumLevel.Override("System.Net.Http.HttpClient", Serilog.Events.LogEventLevel.Warning)
+			//.MinimumLevel.Override("Hangfire", Serilog.Events.LogEventLevel.Warning)
 			.Enrich.FromLogContext()
 			 .WriteTo.Console()
 			 .WriteTo.File("Logs/log.txt", rollingInterval: RollingInterval.Day)
@@ -407,17 +410,17 @@ namespace E_Commerce
 			app.UseHttpsRedirection();
 			app.UseSerilogRequestLogging(options =>
 			{
-				options.GetLevel = (httpContext, elapsed, ex) =>
-				{
-					if ((httpContext.Request.Path.StartsWithSegments("/swagger") || httpContext.Request.Path == "/health"))
-						return LogEventLevel.Verbose;
+				//options.GetLevel = (httpContext, elapsed, ex) =>
+				//{
+				//	if ((httpContext.Request.Path.StartsWithSegments("/swagger") || httpContext.Request.Path == "/health"))
+				//		return LogEventLevel.Verbose;
 
-					if (ex != null || httpContext.Response.StatusCode >= 500)
-						return Serilog.Events.LogEventLevel.Error;
-					if (httpContext.Response.StatusCode >= 400)
-						return Serilog.Events.LogEventLevel.Warning;
-					return Serilog.Events.LogEventLevel.Information;
-				};
+				//	if (ex != null || httpContext.Response.StatusCode >= 500)
+				//		return Serilog.Events.LogEventLevel.Error;
+				//	if (httpContext.Response.StatusCode >= 400)
+				//		return Serilog.Events.LogEventLevel.Warning;
+				//	return Serilog.Events.LogEventLevel.Information;
+				//};
 			});
 			app.UseSwagger();
 			app.UseSwaggerUI();
@@ -425,19 +428,19 @@ namespace E_Commerce
 
 
 
-			using (var scope = app.Services.CreateScope())
-			{
-				var services = scope.ServiceProvider;
-				var dbContext = services.GetRequiredService<AppDbContext>();
+			//using (var scope = app.Services.CreateScope())
+			//{
+			//	var services = scope.ServiceProvider;
+			//	var dbContext = services.GetRequiredService<AppDbContext>();
 
-				dbContext.Database.Migrate();
-				await DataSeeder.SeedDataAsync(services);
+			//	dbContext.Database.Migrate();
+			//	await DataSeeder.SeedDataAsync(services);
 			
-			}
+			//}
 
 			app.UseRouting();
             app.UseCors("MyPolicy");
-         //   app.UseRateLimiter();
+         //  app.UseRateLimiter();
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseUserAuthentication();

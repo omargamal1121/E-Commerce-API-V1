@@ -11,7 +11,8 @@ namespace Application.Services.CacheServices
     public sealed class InMemoryCacheManager : ICacheManager, IDisposable
     {
         private const int DEFAULT_EXPIRY_MINUTES = 30;
-        private const long DEFAULT_CACHE_SIZE = 20_000_000; 
+        private const long DEFAULT_CACHE_SIZE = 8_000_000;
+        private const long MAX_ENTRY_SIZE_BYTES = 256 * 1024;
 
         private sealed record CacheEntry(string Json, DateTimeOffset ExpiresAt);
 
@@ -83,12 +84,20 @@ namespace Application.Services.CacheServices
                 }
 
                 var json = JsonSerializer.Serialize(value, _jsonOptions);
+                long sizeInBytes = Math.Max(1L, (long)json.Length * sizeof(char));
+                if (sizeInBytes > MAX_ENTRY_SIZE_BYTES)
+                {
+                    _logger.LogDebug("Skipping cache for key {Key}: payload size {Size} bytes exceeds {Limit} bytes",
+                        key, sizeInBytes, MAX_ENTRY_SIZE_BYTES);
+                    return Task.CompletedTask;
+                }
+
                 var ttl = expiry ?? TimeSpan.FromMinutes(DEFAULT_EXPIRY_MINUTES);
 
                 var options = new MemoryCacheEntryOptions
                 {
                     AbsoluteExpirationRelativeToNow = ttl,
-                    Size = Math.Max(1, json.Length)
+                    Size = sizeInBytes
                 };
 
                 if (tags is { Length: > 0 })

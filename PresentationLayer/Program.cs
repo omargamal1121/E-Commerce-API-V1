@@ -161,7 +161,11 @@ namespace E_Commerce
 			// IImageCompressor (ImageSharp), ImageKitClient, ImageKitSettings, and IImagesServices.
 			builder.Services.AddImageStorage(builder.Configuration);
 			builder.Services.AddScoped<IImageRepository, ImageRepository>();
-			builder.Services.AddResponseCaching();
+			builder.Services.AddResponseCaching(options =>
+			{
+				options.SizeLimit = 10 * 1024 * 1024; // 10 MB
+				options.MaximumBodySize = 512 * 1024; // 512 KB
+			});
 			// Cloudinary registration removed — superseded by AddImageStorage()
 
 			builder.Services.AddDataProtection()

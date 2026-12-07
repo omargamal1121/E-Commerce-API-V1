@@ -422,8 +422,11 @@ namespace E_Commerce
 				//	return Serilog.Events.LogEventLevel.Information;
 				//};
 			});
-			app.UseSwagger();
-			app.UseSwaggerUI();
+			if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:EnableInProduction"))
+			{
+				app.UseSwagger();
+				app.UseSwaggerUI();
+			}
 
 
 

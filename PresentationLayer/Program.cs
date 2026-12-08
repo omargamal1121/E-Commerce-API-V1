@@ -94,11 +94,12 @@ namespace E_Commerce
 				options.SerializerOptions.Converters.Clear(); 
 			});
 			Log.Logger = new LoggerConfiguration()
-			//.MinimumLevel.Information()
-			//.MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
-			//.MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Warning)
-			//.MinimumLevel.Override("System.Net.Http.HttpClient", Serilog.Events.LogEventLevel.Warning)
-			//.MinimumLevel.Override("Hangfire", Serilog.Events.LogEventLevel.Warning)
+			.MinimumLevel.Information()
+			.MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
+			.MinimumLevel.Override("Microsoft.Hosting.Lifetime", Serilog.Events.LogEventLevel.Information)
+			.MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Warning)
+			.MinimumLevel.Override("System.Net.Http.HttpClient", Serilog.Events.LogEventLevel.Warning)
+			.MinimumLevel.Override("Hangfire", Serilog.Events.LogEventLevel.Warning)
 			.Enrich.FromLogContext()
 			 .WriteTo.Console()
 			 .WriteTo.File("Logs/log.txt", rollingInterval: RollingInterval.Day)
@@ -417,17 +418,17 @@ namespace E_Commerce
 			app.UseHttpsRedirection();
 			app.UseSerilogRequestLogging(options =>
 			{
-				//options.GetLevel = (httpContext, elapsed, ex) =>
-				//{
-				//	if ((httpContext.Request.Path.StartsWithSegments("/swagger") || httpContext.Request.Path == "/health"))
-				//		return LogEventLevel.Verbose;
+				options.GetLevel = (httpContext, elapsed, ex) =>
+				{
+					if ((httpContext.Request.Path.StartsWithSegments("/swagger") || httpContext.Request.Path == "/health"))
+						return LogEventLevel.Verbose;
 
-				//	if (ex != null || httpContext.Response.StatusCode >= 500)
-				//		return Serilog.Events.LogEventLevel.Error;
-				//	if (httpContext.Response.StatusCode >= 400)
-				//		return Serilog.Events.LogEventLevel.Warning;
-				//	return Serilog.Events.LogEventLevel.Information;
-				//};
+					if (ex != null || httpContext.Response.StatusCode >= 500)
+						return Serilog.Events.LogEventLevel.Error;
+					if (httpContext.Response.StatusCode >= 400)
+						return Serilog.Events.LogEventLevel.Warning;
+					return Serilog.Events.LogEventLevel.Information;
+				};
 			});
 			if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:EnableInProduction"))
 			{
@@ -450,7 +451,7 @@ namespace E_Commerce
 
 			app.UseRouting();
             app.UseCors("MyPolicy");
-         //  app.UseRateLimiter();
+			app.UseRateLimiter();
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseUserAuthentication();

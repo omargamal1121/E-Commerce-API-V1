@@ -116,7 +116,7 @@ namespace E_Commerce.Controllers
 				}
 
 				_logger.LogInformation($"In {nameof(StaffLoginAsync)} Method ");
-				var allowedRoles = new[] { "Admin", "SuperAdmin", "Delivery" };
+				var allowedRoles = new[] { "Admin", "SuperAdmin", "DeliveryCompany" };
 				var result = await _authenticationService.StaffLoginAsync(login.Email, login.Password, allowedRoles);
 				return HandleResult<TokensDto>(result, nameof(StaffLoginAsync));
 			}

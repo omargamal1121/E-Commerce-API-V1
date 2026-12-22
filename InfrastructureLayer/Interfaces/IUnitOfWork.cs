@@ -21,6 +21,7 @@ namespace Infrastructure.Interfaces
 		ICustomerAddressRepository CustomerAddress { get; }
 		IPromoCodeRepository PromoCode { get; }
 		public Task<IDbContextTransaction> BeginTransactionAsync();
+		bool HasActiveTransaction { get; }
 		IRepository<T> Repository<T>() where T : BaseEntity;
 		public Task<int> CommitAsync();
 	}

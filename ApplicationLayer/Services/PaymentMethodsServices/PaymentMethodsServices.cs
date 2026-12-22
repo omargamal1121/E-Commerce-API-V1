@@ -59,8 +59,7 @@ namespace Application.Services.PaymentMethodsServices
 					Name = existing.Name,
 					IsActive = existing.IsActive,
 					PaymentProviderid = existing.PaymentProviderId,
-					paymentMethod = existing.Method.ToString(),
-					Integrationid = existing.IntegrationId
+					paymentMethod = existing.Method.ToString()
 				}, "Payment method already exists.", 200);
 			}
 
@@ -425,8 +424,7 @@ namespace Application.Services.PaymentMethodsServices
 						Name = p.Name,
 						IsActive = p.IsActive,
 						PaymentProviderid= p.PaymentProviderId,
-						paymentMethod = p.Method.ToString(),
-						Integrationid =p.IntegrationId??""
+						paymentMethod = p.Method.ToString()
 						
 						
 					})
@@ -492,7 +490,6 @@ namespace Application.Services.PaymentMethodsServices
 		public bool IsActive { get; set; }
 		public string paymentMethod { get; set; }
 		public int PaymentProviderid { get; set; }
-		public string Integrationid { get; set; }
 
 	}
 	public class Updatepaymentmethoddto

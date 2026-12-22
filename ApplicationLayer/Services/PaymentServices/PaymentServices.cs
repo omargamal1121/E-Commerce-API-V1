@@ -21,6 +21,7 @@ namespace Application.Services.PaymentServices
     public interface IPaymentServices
     {
         Task<Result<PaymentResponseDto>> CreatePaymentMethod(string ordernumber, CreatePaymentOfCustomer paymentdto, string? userid);
+        Task<Result<PaymentResponseDto>> CreatePaymentByMethodId(string ordernumber, CreatePaymentByMethodIdDto paymentdto, string? userid);
         Task<Result<int>> UpdatePaymentAfterPaid(int orderid, string TransactionId, long orderidofpaymob, PaymentStatus status);
         Task<Result<int>> UpdateCashOnDeliveryPaymentToPaid(int paymentId, string transactionId);
     }
@@ -236,9 +237,49 @@ namespace Application.Services.PaymentServices
                 return Result<PaymentResponseDto>.Fail("Payment data is required.");
             }
 
+            return await CreatePaymentCoreAsync(
+                ordernumber,
+                paymentMethodId: null,
+                paymentMethodEnum: paymentdto.PaymentMethod,
+                walletPhoneNumber: paymentdto.WalletPhoneNumber,
+                currency: paymentdto.Currency,
+                notes: paymentdto.Notes,
+                userid: userid);
+        }
+
+        public async Task<Result<PaymentResponseDto>> CreatePaymentByMethodId(string ordernumber, CreatePaymentByMethodIdDto paymentdto, string? userid)
+        {
+            _logger.LogInformation("Starting CreatePaymentByMethodId for order {OrderNumber} with method ID {PaymentMethodId} by user {UserId}",
+                ordernumber, paymentdto?.PaymentMethodId, userid);
+
+            if (paymentdto == null)
+            {
+                _logger.LogWarning("CreatePaymentByMethodId called with null DTO by user {UserId}", userid);
+                return Result<PaymentResponseDto>.Fail("Payment data is required.");
+            }
+
+            return await CreatePaymentCoreAsync(
+                ordernumber,
+                paymentMethodId: paymentdto.PaymentMethodId,
+                paymentMethodEnum: null,
+                walletPhoneNumber: paymentdto.WalletPhoneNumber,
+                currency: paymentdto.Currency,
+                notes: paymentdto.Notes,
+                userid: userid);
+        }
+
+        private async Task<Result<PaymentResponseDto>> CreatePaymentCoreAsync(
+            string ordernumber,
+            int? paymentMethodId,
+            PaymentMethodEnums? paymentMethodEnum,
+            string? walletPhoneNumber,
+            string currency,
+            string? notes,
+            string? userid)
+        {
             if (string.IsNullOrEmpty(ordernumber))
             {
-                _logger.LogWarning("CreatePaymentMethod called with null order number by user {UserId}", userid);
+                _logger.LogWarning("CreatePayment called with null order number by user {UserId}", userid);
                 return Result<PaymentResponseDto>.Fail("Order number is required.");
             }
 
@@ -261,9 +302,9 @@ namespace Application.Services.PaymentServices
                 var lastpayment = await _unitOfWork.Repository<Payment>().GetAll().Where(p=> p.OrderId == order.Id).OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).LastOrDefaultAsync();
 
                 if (lastpayment is not null &&
-      lastpayment.Status == PaymentStatus.Pending &&
-      lastpayment?.CreatedAt?. AddMinutes(10) > DateTime.UtcNow)
-                {
+              lastpayment.Status == PaymentStatus.Pending &&
+              lastpayment?.CreatedAt?. AddMinutes(10) > DateTime.UtcNow)
+                        {
                     await transaction.RollbackAsync();
                     return Result<PaymentResponseDto>.Fail("There is already a pending payment...");
                 }
@@ -293,33 +334,43 @@ namespace Application.Services.PaymentServices
                     return Result<PaymentResponseDto>.Fail("Order expired. Please create a new order.", 400);
                 }
 
-                var methodResult = await _paymentMethodsServices.GetPaymentMethodIdByEnum(paymentdto.PaymentMethod);
-                if (!methodResult.Success || methodResult.Data == null)
+                int resolvedPaymentMethodId;
+                if (paymentMethodId.HasValue)
                 {
-                    _logger.LogWarning("Invalid payment method {PaymentMethod} for user {UserId}", paymentdto.PaymentMethod, userid);
-                    await transaction.RollbackAsync();
-                    return Result<PaymentResponseDto>.Fail("Invalid Payment Method.");
+                    resolvedPaymentMethodId = paymentMethodId.Value;
                 }
-             
-                var paymentMethodId = methodResult.Data.Value;
+                else
+                {
+                    var methodResult = await _paymentMethodsServices.GetPaymentMethodIdByEnum(paymentMethodEnum!.Value);
+                    if (!methodResult.Success || methodResult.Data == null)
+                    {
+                        _logger.LogWarning("Invalid payment method {PaymentMethod} for user {UserId}", paymentMethodEnum, userid);
+                        await transaction.RollbackAsync();
+                        return Result<PaymentResponseDto>.Fail("Invalid Payment Method.");
+                    }
 
-                var paymentMethodEntity = await _unitOfWork.Repository<PaymentMethod>().GetByIdAsync(paymentMethodId);
+                    resolvedPaymentMethodId = methodResult.Data.Value;
+                }
+
+                var paymentMethodEntity = await _unitOfWork.Repository<PaymentMethod>().GetByIdAsync(resolvedPaymentMethodId);
                 if (paymentMethodEntity == null)
                 {
-                    _logger.LogWarning("Payment method {PaymentMethodId} not found", paymentMethodId);
+                    _logger.LogWarning("Payment method {PaymentMethodId} not found", resolvedPaymentMethodId);
                     await transaction.RollbackAsync();
                     return Result<PaymentResponseDto>.Fail("Payment method not found.");
                 }
 
                 if (!paymentMethodEntity.IsActive)
                 {
-                    _logger.LogWarning("Payment method {PaymentMethodId} is not active", paymentMethodId);
+                    _logger.LogWarning("Payment method {PaymentMethodId} is not active", resolvedPaymentMethodId);
                     await transaction.RollbackAsync();
                     return Result<PaymentResponseDto>.Fail("Payment method is not active.");
                 }
+
+                var resolvedPaymentMethodEnum = paymentMethodEnum ?? paymentMethodEntity.Method;
                 if (lastpayment != null &&
-    lastpayment.Status == PaymentStatus.Pending &&
-    lastpayment?.CreatedAt?.AddMinutes(10) <= DateTime.UtcNow)
+                lastpayment.Status == PaymentStatus.Pending &&
+                lastpayment?.CreatedAt?.AddMinutes(10) <= DateTime.UtcNow)
                 {
                     lastpayment.Status = PaymentStatus.Failed;
                     _unitOfWork.Repository<Payment>().Update(lastpayment);
@@ -330,7 +381,7 @@ namespace Application.Services.PaymentServices
                 {
                     Amount = order.Total,
                     Status = PaymentStatus.Pending,
-                    PaymentMethodId = paymentMethodId,
+                    PaymentMethodId = resolvedPaymentMethodId,
                     PaymentProviderId = paymentMethodEntity.PaymentProviderId,
                     
                     OrderId = order.Id,
@@ -346,9 +397,16 @@ namespace Application.Services.PaymentServices
                 };
 
                
-                if (paymentdto.PaymentMethod != PaymentMethodEnums.CashOnDelivery)
+                if (resolvedPaymentMethodEnum != PaymentMethodEnums.CashOnDelivery)
                 {
-                    var onlinePaymentResult = await ProcessOnlinePayment(paymentdto, order, payment,lastpayment is not null? lastpayment.ProviderOrderId:0);
+                    var onlinePaymentDto = new CreatePaymentOfCustomer
+                    {
+                        PaymentMethod = resolvedPaymentMethodEnum,
+                        WalletPhoneNumber = walletPhoneNumber,
+                        Currency = currency,
+                        Notes = notes
+                    };
+                    var onlinePaymentResult = await ProcessOnlinePayment(onlinePaymentDto, order, payment,lastpayment is not null? lastpayment.ProviderOrderId:0);
                     if (!onlinePaymentResult.Success)
                     {
                         await transaction.RollbackAsync();
@@ -388,7 +446,7 @@ namespace Application.Services.PaymentServices
                 _logger.LogInformation("Payment created successfully with ID {Id}", createdPayment.Id);
                 
            
-                if (paymentdto.PaymentMethod != PaymentMethodEnums.CashOnDelivery)
+                if (resolvedPaymentMethodEnum != PaymentMethodEnums.CashOnDelivery)
                 {
                     _backgroundJobClient.Schedule(() =>
                         CheckAndUpdatePaymentStatusAsync(createdPayment.Id),

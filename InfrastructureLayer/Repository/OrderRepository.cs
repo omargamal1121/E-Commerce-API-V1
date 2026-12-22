@@ -24,7 +24,7 @@ namespace Infrastructure.Repository
 
 	
 
-        public async Task LockOrderForUpdateAsync(int id)
+        public virtual async Task LockOrderForUpdateAsync(int id)
         {
             _logger.LogInformation("Locking orders table for update");
             await _context.Database.ExecuteSqlRawAsync(

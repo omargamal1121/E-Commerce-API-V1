@@ -47,6 +47,21 @@ namespace Application.DtoModels.PaymentDtos
         [StringLength(250)]
         public string? Notes { get; set; }
     }
+
+    public class CreatePaymentByMethodIdDto
+    {
+        public string? WalletPhoneNumber { get; set; }
+
+        [Required]
+        [Range(1, int.MaxValue, ErrorMessage = "PaymentMethodId must be greater than zero.")]
+        public int PaymentMethodId { get; set; }
+
+        [StringLength(3, ErrorMessage = "Currency code should be 3 letters.")]
+        public string Currency { get; set; } = "EGP";
+
+        [StringLength(250)]
+        public string? Notes { get; set; }
+    }
 }
 
 

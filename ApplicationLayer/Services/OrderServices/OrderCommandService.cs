@@ -380,7 +380,11 @@ namespace Application.Services.OrderServices
 			_logger.LogInformation("Execute {Method}_id:{OrderId}_to status:{Status}",
 				nameof(UpdateOrderAfterPaid), orderId, orderStatus);
 
-			await using var transaction = await _unitOfWork.BeginTransactionAsync();
+			bool ownsTransaction = !_unitOfWork.HasActiveTransaction;
+			await using var transaction = ownsTransaction
+				? await _unitOfWork.BeginTransactionAsync()
+				: null;
+
 			try
 			{
 				await _unitOfWork.Order.LockOrderForUpdateAsync(orderId);
@@ -392,38 +396,81 @@ namespace Application.Services.OrderServices
 				if (order == null)
 				{
 					_logger.LogWarning("Can't find order {OrderId}", orderId);
-					await transaction.RollbackAsync();
+					if (ownsTransaction && transaction != null)
+						await transaction.RollbackAsync();
 					return Result<bool>.Fail("Can't find order", 404);
 				}
 
-                if (!IsValidTransition(order.Status, orderStatus))
+				// Idempotency: already in target status (e.g. repeated PaymentExpired or Confirmed)
+				if (order.Status == orderStatus)
+				{
+					_logger.LogInformation("Order {OrderId} is already in status {Status}; skipping update", orderId, orderStatus);
+					if (ownsTransaction && transaction != null)
+						await transaction.RollbackAsync();
+					return Result<bool>.Ok(true, $"Order is already in status {orderStatus}", 200);
+				}
+
+				// Never overwrite an already paid/progressed order with PaymentExpired
+				if (orderStatus == OrderStatus.PaymentExpired &&
+					order.Status is OrderStatus.Confirmed or OrderStatus.Processing or OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Complete)
+				{
+					_logger.LogWarning("Skipping PaymentExpired for order {OrderId} because it is already in paid status {Status}", orderId, order.Status);
+					if (ownsTransaction && transaction != null)
+						await transaction.RollbackAsync();
+					return Result<bool>.Ok(true, $"Order is already in paid status {order.Status}; skipping PaymentExpired.", 200);
+				}
+
+				// Never silently mark an already expired/restocked order as Confirmed
+				if (orderStatus == OrderStatus.Confirmed &&
+					(order.Status == OrderStatus.PaymentExpired || order.RestockedAt.HasValue))
+				{
+					_logger.LogError(
+						"Payment succeeded for order {OrderId} which is already {Status} (RestockedAt: {RestockedAt}). Manual intervention or refund required.",
+						orderId, order.Status, order.RestockedAt);
+					if (ownsTransaction && transaction != null)
+					{
+						await transaction.RollbackAsync();
+						_cacheHelper.NotifyAdminError(
+							$"Successful payment received for expired/restocked order {orderId} (Status: {order.Status}, RestockedAt: {order.RestockedAt}).");
+					}
+					return Result<bool>.Fail($"Order {orderId} is already {order.Status} and cannot be marked Confirmed automatically.", 409);
+				}
+
+				if (!IsValidTransition(order.Status, orderStatus))
 				{
 					_logger.LogWarning("Invalid status transition from {Old} to {New}", order.Status, orderStatus);
-					await transaction.RollbackAsync();
+					if (ownsTransaction && transaction != null)
+						await transaction.RollbackAsync();
 					return Result<bool>.Fail($"Invalid status transition from {order.Status} to {orderStatus}", 400);
 				}
 
 				order.Status = orderStatus;
 
 				await _unitOfWork.CommitAsync();
-				await transaction.CommitAsync();
-
-				await RemoveCacheAndRelated();
+				if (ownsTransaction && transaction != null)
+				{
+					await transaction.CommitAsync();
+					await RemoveCacheAndRelated();
+				}
 
 				_logger.LogInformation("Updated order {OrderId} to {Status} after payment", orderId, order.Status);
 				return Result<bool>.Ok(true, "Order updated after payment", 200);
 			}
 			catch (DbUpdateConcurrencyException e)
 			{
-				await transaction.RollbackAsync();
+				if (ownsTransaction && transaction != null)
+					await transaction.RollbackAsync();
 				_logger.LogWarning(e, "Concurrency conflict while updating order {OrderId} after payment", orderId);
 				return Result<bool>.Fail("Order was modified by another process.", 409);
 			}
 			catch (Exception ex)
 			{
-				await transaction.RollbackAsync();
+				if (ownsTransaction && transaction != null)
+				{
+					await transaction.RollbackAsync();
+					_cacheHelper.NotifyAdminError($"Error updating order {orderId} after payment: {ex.Message}", ex.StackTrace);
+				}
 				_logger.LogError(ex, "Error updating order {OrderId} after payment", orderId);
-				_cacheHelper.NotifyAdminError($"Error updating order {orderId} after payment: {ex.Message}", ex.StackTrace);
 				return Result<bool>.Fail("An error occurred while updating the order after payment", 500);
 			}
 		}

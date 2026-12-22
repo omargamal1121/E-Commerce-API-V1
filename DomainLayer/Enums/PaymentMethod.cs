@@ -4,7 +4,6 @@ namespace Domain.Enums
 	{
 		CashOnDelivery = 1,
 		Visa = 2,
-		Meeza = 3,
 		Wallet = 4
 	}
 } 

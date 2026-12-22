@@ -36,7 +36,9 @@ using Microsoft.OpenApi.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
 using Serilog;
+using Serilog.Configuration;
 using Serilog.Events;
+using Serilog.Sinks.Email;
 using SixLabors.ImageSharp.Memory;
 using StackExchange.Redis;
 using System.Text;
@@ -103,6 +105,19 @@ namespace E_Commerce
 			.Enrich.FromLogContext()
 			 .WriteTo.Console()
 			 .WriteTo.File("Logs/log.txt", rollingInterval: RollingInterval.Day)
+			 //.WriteTo.Email(
+				//builder.Configuration["Brevo:SenderEmail"], 
+				//builder.Configuration["ErrorMail"],
+				//LogEventLevel.Error, 
+				//new BatchingOptions
+				//{
+				//	BatchSizeLimit = 50,
+				//	BufferingTimeLimit = TimeSpan.FromMinutes(2),
+				//	QueueLimit = 1000
+				//}
+
+
+				//)
 			 .CreateLogger();
 
 			builder.Host.UseSerilog();
@@ -413,7 +428,20 @@ namespace E_Commerce
 				});
 
 			var app = builder.Build();
-		
+			app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
+
+			app.Lifetime.ApplicationStopping.Register(() =>
+			{
+				var p = System.Diagnostics.Process.GetCurrentProcess();
+				Log.Warning("Stopping. PrivateMB={Private} WorkingSetMB={WS} Uptime={Uptime} Stack={Stack}",
+					p.PrivateMemorySize64 / 1024 / 1024,
+					p.WorkingSet64 / 1024 / 1024,
+					DateTime.Now - p.StartTime,
+					Environment.StackTrace);
+			});
+			AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+			Log.Fatal(e.ExceptionObject as Exception, "Unhandled exception");
+
 
 			app.UseHttpsRedirection();
 			app.UseSerilogRequestLogging(options =>
@@ -439,15 +467,15 @@ namespace E_Commerce
 
 
 
-			//using (var scope = app.Services.CreateScope())
-			//{
-			//	var services = scope.ServiceProvider;
-			//	var dbContext = services.GetRequiredService<AppDbContext>();
+			using (var scope = app.Services.CreateScope())
+			{
+				var services = scope.ServiceProvider;
+				var dbContext = services.GetRequiredService<AppDbContext>();
 
-			//	dbContext.Database.Migrate();
-			//	await DataSeeder.SeedDataAsync(services);
-			
-			//}
+				dbContext.Database.Migrate();
+				await DataSeeder.SeedDataAsync(services);
+
+			}
 
 			app.UseRouting();
             app.UseCors("MyPolicy");
@@ -455,7 +483,6 @@ namespace E_Commerce
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseUserAuthentication();
-            app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
 			//app.UseMiddleware<SecurityStampMiddleware>();
 			var webRoot = app.Environment.WebRootPath;
 			if (!string.IsNullOrEmpty(webRoot))
@@ -482,14 +509,25 @@ namespace E_Commerce
             {
                 Authorization = new[] { new HangfireAuthFilter(builder.Configuration) }
             });
-
-            app.UseAuthorization();
+		
 			app.UseEndpoints(endpoints =>
 			{
 				endpoints.MapControllers();
 			});
             app.MapHealthChecks("/health");
-            app.Run();
+			try
+			{
+				 await	app.RunAsync();
+			}
+			catch (Exception ex)
+			{
+				Log.Fatal(ex, "Host terminated unexpectedly");
+				throw;
+			}
+			finally
+			{
+				Log.CloseAndFlush();
+			}
 		}
 	}
 }

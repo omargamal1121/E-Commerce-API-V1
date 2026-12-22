@@ -1,4 +1,4 @@
-﻿using Infrastructure.Interfaces;
+using Infrastructure.Interfaces;
 using Domain.Models;
 using Infrastructure.Context;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +21,7 @@ namespace Infrastructure.Repository
 		 return await	_context.Payments.Where(p => p.Id == id && p.PaymentMethod.Method == Domain.Enums.PaymentMethodEnums.CashOnDelivery).FirstOrDefaultAsync() ;
 		}
 
-		public async Task LockPaymentForUpdateAsync(int id)
+		public virtual async Task LockPaymentForUpdateAsync(int id)
 		{
 			_logger.LogInformation($"Locking payment with ID: {id} for update.");
 			var payment = await _context.Database.ExecuteSqlRawAsync(

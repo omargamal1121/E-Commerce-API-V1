@@ -1,8 +1,5 @@
-using Application.DtoModels.Responses;
 using Application.DtoModels.TokenDtos;
 using Application.Interfaces;
-
-using Application.Services;
 using Application.Services.EmailServices;
 using Domain.Models;
 using Hangfire;

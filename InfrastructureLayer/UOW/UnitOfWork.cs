@@ -88,6 +88,8 @@ public class UnitOfWork : IUnitOfWork
 
 		return (IRepository<T>)_repositories[typeof(T)];
 	}
+	public bool HasActiveTransaction => context.Database.CurrentTransaction != null;
+
 	public async Task<IDbContextTransaction> BeginTransactionAsync()
 	{
 		return await context.Database.BeginTransactionAsync();

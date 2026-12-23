@@ -74,11 +74,11 @@ namespace Application.Services.PaymentProvidersServices
 					CreatedAt = existing.CreatedAt ?? DateTime.MinValue,
 					IsDeleted = false,
 					ApiEndpoint = existing.ApiEndpoint,
-					Hmac = existing.Hmac,
 					IframeId = existing.IframeId,
 					PaymentProvider = existing.Provider,
-					PrivateKey = existing.PrivateKey,
-					PublicKey = existing.PublicKey
+					PublicKey = existing.PublicKey,
+					NotificationUrl = existing.NotificationUrl,
+					RedirectionUrl = existing.RedirectionUrl
 				}, "Payment provider already exists.", 200);
 			}
 
@@ -116,8 +116,12 @@ namespace Application.Services.PaymentProvidersServices
 					ApiEndpoint = paymentdto.ApiEndpoint,
 					PublicKey = paymentdto.PublicKey,
 					PrivateKey = paymentdto.PrivateKey,
+					ApiKey = paymentdto.ApiKey,
+					SecretKey = paymentdto.SecretKey,
 					Hmac = paymentdto.Hmac,
 					IframeId = paymentdto.IframeId,
+					NotificationUrl = paymentdto.NotificationUrl,
+					RedirectionUrl = paymentdto.RedirectionUrl,
 					Provider = paymentdto.PaymentProvider
 				};
 
@@ -267,10 +271,11 @@ namespace Application.Services.PaymentProvidersServices
 						CreatedAt = p.CreatedAt ?? DateTime.MinValue,
 						UpdatedAt = p.ModifiedAt,
 						ApiEndpoint = p.ApiEndpoint,
-						Hmac= p.Hmac,
 						IframeId = p.IframeId,
-						 PrivateKey = p.PrivateKey,
-						 PublicKey = p.PublicKey,	
+						PaymentProvider = p.Provider,
+						PublicKey = p.PublicKey,
+						NotificationUrl = p.NotificationUrl,
+						RedirectionUrl = p.RedirectionUrl,
 					})
 					.FirstOrDefaultAsync();
 
@@ -406,6 +411,18 @@ namespace Application.Services.PaymentProvidersServices
 					paymentprovider.PrivateKey = dto.PrivateKey;
 				}
 
+				if (!string.IsNullOrEmpty(dto.ApiKey) && !string.Equals(paymentprovider.ApiKey, dto.ApiKey))
+				{
+					updatedFields.Add($"ApiKey changed");
+					paymentprovider.ApiKey = dto.ApiKey;
+				}
+
+				if (!string.IsNullOrEmpty(dto.SecretKey) && !string.Equals(paymentprovider.SecretKey, dto.SecretKey))
+				{
+					updatedFields.Add($"SecretKey changed");
+					paymentprovider.SecretKey = dto.SecretKey;
+				}
+
 				if (!string.IsNullOrEmpty(dto.Hmac) && !string.Equals(paymentprovider.Hmac, dto.Hmac))
 				{
 					updatedFields.Add($"Hmac changed");
@@ -416,6 +433,18 @@ namespace Application.Services.PaymentProvidersServices
 				{
 					updatedFields.Add($"IframeId changed from '{paymentprovider.IframeId}' to '{dto.IframeId}'");
 					paymentprovider.IframeId = dto.IframeId;
+				}
+
+				if (!string.IsNullOrEmpty(dto.NotificationUrl) && !string.Equals(paymentprovider.NotificationUrl, dto.NotificationUrl))
+				{
+					updatedFields.Add($"NotificationUrl changed");
+					paymentprovider.NotificationUrl = dto.NotificationUrl;
+				}
+
+				if (!string.IsNullOrEmpty(dto.RedirectionUrl) && !string.Equals(paymentprovider.RedirectionUrl, dto.RedirectionUrl))
+				{
+					updatedFields.Add($"RedirectionUrl changed");
+					paymentprovider.RedirectionUrl = dto.RedirectionUrl;
 				}
 
 				if ( paymentprovider.Provider != dto.PaymentProvider)
@@ -476,14 +505,24 @@ namespace Application.Services.PaymentProvidersServices
 		[StringLength(100, MinimumLength = 3, ErrorMessage = "API must be between 3 and 100 characters.")]
 		public string ApiEndpoint { get; set; } = string.Empty;
 
-		[StringLength(200, ErrorMessage = "Public Key is too long.")]
+		[StringLength(500, ErrorMessage = "Public Key is too long.")]
 		public string? PublicKey { get; set; }
 
 		[StringLength(200, ErrorMessage = "Private Key is too long.")]
 		public string? PrivateKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "API Key is too long.")]
+		public string? ApiKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "Secret Key is too long.")]
+		public string? SecretKey { get; set; }
 		public string? Hmac { get; set; }
 		public PaymentProviderEnums PaymentProvider { get; set; }
 		public string? IframeId { get; set; }
+		[StringLength(500, ErrorMessage = "Notification URL is too long.")]
+		public string? NotificationUrl { get; set; }
+		[StringLength(500, ErrorMessage = "Redirection URL is too long.")]
+		public string? RedirectionUrl { get; set; }
 
 	}
 	public class UpdatePaymentProviderDto
@@ -497,14 +536,24 @@ namespace Application.Services.PaymentProvidersServices
 		[StringLength(100, MinimumLength = 3, ErrorMessage = "API must be between 3 and 100 characters.")]
 		public string ApiEndpoint { get; set; } = string.Empty;
 
-		[StringLength(200, ErrorMessage = "Public Key is too long.")]
+		[StringLength(500, ErrorMessage = "Public Key is too long.")]
 		public string? PublicKey { get; set; }
 
 		[StringLength(200, ErrorMessage = "Private Key is too long.")]
 		public string? PrivateKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "API Key is too long.")]
+		public string? ApiKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "Secret Key is too long.")]
+		public string? SecretKey { get; set; }
 		public string? Hmac { get; set; }
 		public PaymentProviderEnums PaymentProvider { get; set; }
 		public string? IframeId { get; set; }
+		[StringLength(500, ErrorMessage = "Notification URL is too long.")]
+		public string? NotificationUrl { get; set; }
+		[StringLength(500, ErrorMessage = "Redirection URL is too long.")]
+		public string? RedirectionUrl { get; set; }
 
 	}
 	public class PaymentProviderDto
@@ -517,14 +566,13 @@ namespace Application.Services.PaymentProvidersServices
 
         public string ApiEndpoint { get; set; } = string.Empty;
 
-        [StringLength(200, ErrorMessage = "Public Key is too long.")]
+        [StringLength(500, ErrorMessage = "Public Key is too long.")]
         public string? PublicKey { get; set; }
 
-        [StringLength(200, ErrorMessage = "Private Key is too long.")]
-        public string? PrivateKey { get; set; }
-        public string? Hmac { get; set; }
         public PaymentProviderEnums PaymentProvider { get; set; }
         public string? IframeId { get; set; }
+        public string? NotificationUrl { get; set; }
+        public string? RedirectionUrl { get; set; }
     }
 }
 

@@ -89,7 +89,7 @@ namespace Application.DtoModels.OrderDtos
     public class PaymentDto : BaseDto
     {
         public string CustomerId { get; set; } = string.Empty;
-        public int PaymentMethodId { get; set; }
+        public int? PaymentMethodId { get; set; }
         public string? PaymentMethod { get; set; }
         public int PaymentProviderId { get; set; }
         public PaymentProviderDto? PaymentProvider { get; set; }

@@ -473,7 +473,7 @@ namespace E_Commerce
 				var dbContext = services.GetRequiredService<AppDbContext>();
 
 				dbContext.Database.Migrate();
-				await DataSeeder.SeedDataAsync(services);
+			//	await DataSeeder.SeedDataAsync(services);
 
 			}
 

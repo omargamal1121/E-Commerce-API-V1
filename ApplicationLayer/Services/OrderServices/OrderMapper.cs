@@ -32,7 +32,7 @@ namespace Application.Services.OrderServices
             paymentMethod = o.Payment
                 .OrderByDescending(p => p.CreatedAt)
                 .ThenByDescending(p => p.Id)
-                .Select(p => p.PaymentMethod.Name)
+                .Select(p => p.PaymentMethod != null ? p.PaymentMethod.Name : (o.PaymentType == PaymentType.COD ? "Cash On Delivery" : "Online"))
                 .FirstOrDefault() ?? "N/A",
 
             // Pure snapshot — no navigation fallback
@@ -77,7 +77,7 @@ namespace Application.Services.OrderServices
                     PaymentDate = p.PaymentDate,
                     PaymentMethodId = p.PaymentMethodId,
                     PaymentProviderId = p.PaymentProviderId,
-                    PaymentMethod = p.PaymentMethod.Name,
+                    PaymentMethod = p.PaymentMethod != null ? p.PaymentMethod.Name : null,
                     ProviderOrderId = p.ProviderOrderId
                 }),
 

@@ -21,6 +21,9 @@ namespace Domain.Models
 		[Required]
 		public OrderStatus Status { get; set; } = OrderStatus.PendingPayment;
 
+		[Required]
+		public PaymentType PaymentType { get; set; } = PaymentType.Online;
+
 		[Range(0.01, double.MaxValue, ErrorMessage = "Subtotal must be greater than zero")]
 		public decimal Subtotal { get; set; }
 

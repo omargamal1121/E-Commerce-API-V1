@@ -7,7 +7,8 @@ namespace Domain.Enums
 		Failed = 3,
 		Cancelled = 4,
 		Refunded = 5,
-		CashonDelivery=6
+		CashonDelivery=6,
+		PendingManualReview=7
 
 	}
 

@@ -67,7 +67,14 @@ namespace Application.Services.BackgroundServices
                                 IframeId = configuration["DataSeeder:PaymobIframeId"] ?? throw new InvalidOperationException("DataSeeder:PaymobIframeId configuration is missing"),
                                 Name = "Paymob",
                                 PaymentProvider = PaymentProviderEnums.Paymob,
-                                PublicKey = configuration["DataSeeder:PaymobPublicKey"] ?? throw new InvalidOperationException("DataSeeder:PaymobPublicKey configuration is missing")
+                                ApiKey = configuration["DataSeeder:PaymobApiKey"]
+                                    ?? throw new InvalidOperationException("DataSeeder:PaymobApiKey configuration is missing"),
+                                PublicKey = configuration["DataSeeder:PaymobPublicKey"] ?? throw new InvalidOperationException("DataSeeder:PaymobPublicKey configuration is missing"),
+                                SecretKey = configuration["DataSeeder:PaymobSecretKey"],
+                                NotificationUrl = configuration["DataSeeder:PaymobNotificationUrl"]
+                                    ?? configuration["Security:Paymob:notification_url"],
+                                RedirectionUrl = configuration["DataSeeder:PaymobRedirectionUrl"]
+                                    ?? configuration["Security:Paymob:redirection_url"]
                             },
                             userId);
 

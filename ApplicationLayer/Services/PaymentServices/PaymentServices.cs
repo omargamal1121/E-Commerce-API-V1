@@ -5,6 +5,7 @@ using Application.Services.EmailServices;
 using Application.Services.OrderServices;
 using Application.Services.PaymentMethodsServices;
 using Application.Services.PaymentProccessor;
+using Application.Services.PayMobServices;
 using Application.Services.ProductServices;
 using Application.Services.ProductVariantServices;
 using Application.Services.SubCategoryServices;
@@ -20,6 +21,7 @@ namespace Application.Services.PaymentServices
 {
     public interface IPaymentServices
     {
+        Task<Result<PaymentResponseDto>> CreateOrderPaymentAsync(string ordernumber, string? currency, string? notes, string? userid);
         Task<Result<PaymentResponseDto>> CreatePaymentMethod(string ordernumber, CreatePaymentOfCustomer paymentdto, string? userid);
         Task<Result<PaymentResponseDto>> CreatePaymentByMethodId(string ordernumber, CreatePaymentByMethodIdDto paymentdto, string? userid);
         Task<Result<int>> UpdatePaymentAfterPaid(int orderid, string TransactionId, long orderidofpaymob, PaymentStatus status);
@@ -36,6 +38,7 @@ namespace Application.Services.PaymentServices
 		private readonly IOrderServices _orderservices;
         private readonly IBackgroundJobClient _backgroundJobClient;
         private readonly IPaymentProcessor _paymentProcessor;
+        private readonly IPaymobIntentionService _paymobIntentionService;
         private readonly IErrorNotificationService _errorNotificationService;
         private readonly IUserOperationServices _UserOperationServices;
         private readonly IUnitOfWork _unitOfWork;
@@ -55,7 +58,8 @@ namespace Application.Services.PaymentServices
             IUnitOfWork unitOfWork, 
             ILogger<PaymentServices> logger, 
             IBackgroundJobClient backgroundJobClient, 
-            IErrorNotificationService errorNotificationService)
+            IErrorNotificationService errorNotificationService,
+            IPaymobIntentionService? paymobIntentionService = null)
         {
 			_subCategoryCacheHelper = subCategoryCacheHelper;
 			_productVariantCacheHelper = productVariantCacheHelper;
@@ -65,6 +69,7 @@ namespace Application.Services.PaymentServices
 			_UserOperationServices = UserOperationServices;
             _orderservices = orderservices;
             _paymentProcessor = paymentProcessor;
+            _paymobIntentionService = paymobIntentionService!;
             _paymentMethodsServices = paymentMethodsServices;
             _unitOfWork = unitOfWork;
             _backgroundJobClient = backgroundJobClient;
@@ -227,6 +232,20 @@ namespace Application.Services.PaymentServices
             }
         }
 
+        public Task<Result<PaymentResponseDto>> CreateOrderPaymentAsync(string ordernumber, string? currency, string? notes, string? userid)
+        {
+            _logger.LogInformation("Starting CreateOrderPaymentAsync for order {OrderNumber} by user {UserId}", ordernumber, userid);
+
+            return CreatePaymentCoreAsync(
+                ordernumber,
+                paymentMethodId: null,
+                paymentMethodEnum: null,
+                walletPhoneNumber: null,
+                currency: string.IsNullOrWhiteSpace(currency) ? "EGP" : currency,
+                notes: notes,
+                userid: userid);
+        }
+
         public async Task<Result<PaymentResponseDto>> CreatePaymentMethod(string ordernumber, CreatePaymentOfCustomer paymentdto, string? userid)
         {
             _logger.LogInformation("Starting CreatePaymentMethod for order {OrderNumber} by user {UserId}", ordernumber, userid);
@@ -249,8 +268,8 @@ namespace Application.Services.PaymentServices
 
         public async Task<Result<PaymentResponseDto>> CreatePaymentByMethodId(string ordernumber, CreatePaymentByMethodIdDto paymentdto, string? userid)
         {
-            _logger.LogInformation("Starting CreatePaymentByMethodId for order {OrderNumber} with method ID {PaymentMethodId} by user {UserId}",
-                ordernumber, paymentdto?.PaymentMethodId, userid);
+            _logger.LogInformation("Starting CreatePaymentByMethodId for order {OrderNumber} by user {UserId}",
+                ordernumber, userid);
 
             if (paymentdto == null)
             {
@@ -262,7 +281,7 @@ namespace Application.Services.PaymentServices
                 ordernumber,
                 paymentMethodId: paymentdto.PaymentMethodId,
                 paymentMethodEnum: null,
-                walletPhoneNumber: paymentdto.WalletPhoneNumber,
+                walletPhoneNumber: null,
                 currency: paymentdto.Currency,
                 notes: paymentdto.Notes,
                 userid: userid);
@@ -299,16 +318,6 @@ namespace Application.Services.PaymentServices
                 
                 await _unitOfWork.Order.LockOrderForUpdateAsync(order.Id);
 
-                var lastpayment = await _unitOfWork.Repository<Payment>().GetAll().Where(p=> p.OrderId == order.Id).OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).LastOrDefaultAsync();
-
-                if (lastpayment is not null &&
-              lastpayment.Status == PaymentStatus.Pending &&
-              lastpayment?.CreatedAt?. AddMinutes(10) > DateTime.UtcNow)
-                        {
-                    await transaction.RollbackAsync();
-                    return Result<PaymentResponseDto>.Fail("There is already a pending payment...");
-                }
-
                 bool isGuestOrder = string.IsNullOrEmpty(order.CustomerId);
                 bool isGuestRequest = string.IsNullOrEmpty(userid);
 
@@ -320,101 +329,191 @@ namespace Application.Services.PaymentServices
                     return Result<PaymentResponseDto>.Fail("Unauthorized access to this order.");
                 }
 
+                if (order.Status is OrderStatus.Confirmed or OrderStatus.Processing or OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Complete)
+                {
+                    _logger.LogWarning("Order {OrderId} is already paid. Current status: {Status}", order.Id, order.Status);
+                    await transaction.RollbackAsync();
+                    return Result<PaymentResponseDto>.Fail("Order is already paid.", 400);
+                }
+
+                if (order.Status is OrderStatus.CancelledByUser or OrderStatus.CancelledByAdmin)
+                {
+                    _logger.LogWarning("Order {OrderId} is cancelled. Current status: {Status}", order.Id, order.Status);
+                    await transaction.RollbackAsync();
+                    return Result<PaymentResponseDto>.Fail("Order is cancelled.", 400);
+                }
+
+                if (order.PaymentType == PaymentType.Online &&
+                    (order.Status == OrderStatus.PaymentExpired || order.CreatedAt?.AddMinutes(30) <= DateTime.UtcNow))
+                {
+                    if (order.Status == OrderStatus.PendingPayment)
+                    {
+                        order.Status = OrderStatus.PaymentExpired;
+                        await _unitOfWork.CommitAsync();
+                        await transaction.CommitAsync();
+                    }
+                    else
+                    {
+                        await transaction.RollbackAsync();
+                    }
+                    return Result<PaymentResponseDto>.Fail("Order expired. Please create a new order.", 400);
+                }
+
                 if (order.Status != OrderStatus.PendingPayment)
                 {
                     _logger.LogWarning("Order {OrderId} is not eligible for payment. Current status: {Status}", order.Id, order.Status);
                     await transaction.RollbackAsync();
                     return Result<PaymentResponseDto>.Fail("This order cannot be paid due to its current status.", 400);
                 }
-                if (order?.CreatedAt?.AddHours(5) <= DateTime.UtcNow)
-                {
-                    order.Status = OrderStatus.PaymentExpired;
-                    await _unitOfWork.CommitAsync();
-                    await transaction.CommitAsync();
-                    return Result<PaymentResponseDto>.Fail("Order expired. Please create a new order.", 400);
-                }
 
-                int resolvedPaymentMethodId;
-                if (paymentMethodId.HasValue)
+                var lastpayment = await _unitOfWork.Repository<Payment>().GetAll()
+                    .Where(p => p.OrderId == order.Id)
+                    .OrderBy(p => p.CreatedAt)
+                    .ThenBy(p => p.Id)
+                    .LastOrDefaultAsync();
+
+                if (order.PaymentType == PaymentType.COD)
                 {
-                    resolvedPaymentMethodId = paymentMethodId.Value;
-                }
-                else
-                {
-                    var methodResult = await _paymentMethodsServices.GetPaymentMethodIdByEnum(paymentMethodEnum!.Value);
-                    if (!methodResult.Success || methodResult.Data == null)
+                    var codMethodId = await _unitOfWork.Repository<PaymentMethod>()
+                        .GetAll()
+                        .Where(p => p.Method == PaymentMethodEnums.CashOnDelivery && p.IsActive && p.DeletedAt == null)
+                        .Select(p => (int?)p.Id)
+                        .FirstOrDefaultAsync();
+
+                    var paymobProviderId = await _unitOfWork.Repository<PaymentProvider>()
+                        .GetAll()
+                        .Where(p => p.Provider == PaymentProviderEnums.Paymob)
+                        .Select(p => p.Id)
+                        .FirstOrDefaultAsync();
+
+                    if (paymobProviderId == 0)
                     {
-                        _logger.LogWarning("Invalid payment method {PaymentMethod} for user {UserId}", paymentMethodEnum, userid);
                         await transaction.RollbackAsync();
-                        return Result<PaymentResponseDto>.Fail("Invalid Payment Method.");
+                        return Result<PaymentResponseDto>.Fail("Payment provider not configured.", 500);
                     }
 
-                    resolvedPaymentMethodId = methodResult.Data.Value;
+                    var codPayment = new Payment
+                    {
+                        Amount = order.Total,
+                        Status = PaymentStatus.Pending,
+                        PaymentMethodId = codMethodId,
+                        PaymentProviderId = paymobProviderId,
+                        OrderId = order.Id,
+                        CustomerId = string.IsNullOrWhiteSpace(userid) ? null : userid,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    var createdCodPayment = await _unitOfWork.Repository<Payment>().CreateAsync(codPayment);
+                    if (createdCodPayment == null)
+                    {
+                        await transaction.RollbackAsync();
+                        return Result<PaymentResponseDto>.Fail("Error while creating payment.");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(userid))
+                    {
+                        await _UserOperationServices.AddUserOpreationAsync(
+                            $"Created payment for order {order.Id}",
+                            Opreations.AddOpreation,
+                            userid,
+                            createdCodPayment.Id);
+                    }
+
+                    await _unitOfWork.CommitAsync();
+                    await transaction.CommitAsync();
+
+                    _backgroundJobClient.Enqueue(() => _orderservices.ConfirmOrderAsync(order.Id, userid, true, false, null));
+
+                    return Result<PaymentResponseDto>.Ok(new PaymentResponseDto
+                    {
+                        IsRedirectRequired = false,
+                        RedirectUrl = null,
+                        Message = "Cash on Delivery selected. No redirect required.",
+                        Paymentid = createdCodPayment.Id
+                    });
                 }
 
-                var paymentMethodEntity = await _unitOfWork.Repository<PaymentMethod>().GetByIdAsync(resolvedPaymentMethodId);
-                if (paymentMethodEntity == null)
+                // Online payment: reuse unexpired ClientSecret if amount matches; reject if intention expired
+                if (lastpayment is not null &&
+                    lastpayment.Status == PaymentStatus.Pending &&
+                    !string.IsNullOrWhiteSpace(lastpayment.ClientSecret))
                 {
-                    _logger.LogWarning("Payment method {PaymentMethodId} not found", resolvedPaymentMethodId);
-                    await transaction.RollbackAsync();
-                    return Result<PaymentResponseDto>.Fail("Payment method not found.");
+                    if (lastpayment.ExpiresAt.HasValue && lastpayment.ExpiresAt.Value <= DateTime.UtcNow)
+                    {
+                        await transaction.RollbackAsync();
+                        _logger.LogInformation("Payment intention expired for order {OrderId}", order.Id);
+                        return Result<PaymentResponseDto>.Fail("payment time is over", 400);
+                    }
+
+                    if (lastpayment.ExpiresAt.HasValue &&
+                        lastpayment.ExpiresAt.Value > DateTime.UtcNow &&
+                        lastpayment.Amount == order.Total)
+                    {
+                        var checkoutUrlResult = await _paymobIntentionService.BuildCheckoutUrlAsync(lastpayment.ClientSecret);
+                        if (!checkoutUrlResult.Success || string.IsNullOrWhiteSpace(checkoutUrlResult.Data))
+                        {
+                            await transaction.RollbackAsync();
+                            return Result<PaymentResponseDto>.Fail(checkoutUrlResult.Message ?? "Failed to build checkout URL.", checkoutUrlResult.StatusCode);
+                        }
+
+                        await transaction.RollbackAsync();
+                        _logger.LogInformation("Reusing active Paymob intention {IntentionId} for order {OrderId}",
+                            lastpayment.IntentionId, order.Id);
+
+                        return Result<PaymentResponseDto>.Ok(new PaymentResponseDto
+                        {
+                            IsRedirectRequired = true,
+                            RedirectUrl = checkoutUrlResult.Data,
+                            Message = "Redirect to the provided link to complete payment.",
+                            Paymentid = lastpayment.Id,
+                            ProviderOrderId = lastpayment.ProviderOrderId
+                        });
+                    }
                 }
 
-                if (!paymentMethodEntity.IsActive)
+                var providerId = await _unitOfWork.Repository<PaymentProvider>()
+                    .GetAll()
+                    .Where(p => p.Provider == PaymentProviderEnums.Paymob)
+                    .Select(p => p.Id)
+                    .FirstOrDefaultAsync();
+
+                if (providerId == 0)
                 {
-                    _logger.LogWarning("Payment method {PaymentMethodId} is not active", resolvedPaymentMethodId);
                     await transaction.RollbackAsync();
-                    return Result<PaymentResponseDto>.Fail("Payment method is not active.");
+                    return Result<PaymentResponseDto>.Fail("Payment provider not configured.", 500);
                 }
 
-                var resolvedPaymentMethodEnum = paymentMethodEnum ?? paymentMethodEntity.Method;
-                if (lastpayment != null &&
-                lastpayment.Status == PaymentStatus.Pending &&
-                lastpayment?.CreatedAt?.AddMinutes(10) <= DateTime.UtcNow)
+                if (lastpayment != null && lastpayment.Status == PaymentStatus.Pending)
                 {
                     lastpayment.Status = PaymentStatus.Failed;
+                    lastpayment.ModifiedAt = DateTime.UtcNow;
                     _unitOfWork.Repository<Payment>().Update(lastpayment);
-                   // await _unitOfWork.CommitAsync(); // Removed intermediate commit
                 }
 
                 var payment = new Payment
                 {
                     Amount = order.Total,
                     Status = PaymentStatus.Pending,
-                    PaymentMethodId = resolvedPaymentMethodId,
-                    PaymentProviderId = paymentMethodEntity.PaymentProviderId,
-                    
+                    PaymentMethodId = null,
+                    PaymentProviderId = providerId,
                     OrderId = order.Id,
                     CustomerId = string.IsNullOrWhiteSpace(userid) ? null : userid,
                     CreatedAt = DateTime.UtcNow
                 };
 
-                var response = new PaymentResponseDto
+                var onlinePaymentDto = new CreatePaymentOfCustomer
                 {
-                    IsRedirectRequired = false,
-                    RedirectUrl = null,
-                    Message = "Cash on Delivery selected. No redirect required."
+                    Currency = currency,
+                    Notes = notes
                 };
-
-               
-                if (resolvedPaymentMethodEnum != PaymentMethodEnums.CashOnDelivery)
+                var onlinePaymentResult = await ProcessOnlinePayment(onlinePaymentDto, order, payment);
+                if (!onlinePaymentResult.Success)
                 {
-                    var onlinePaymentDto = new CreatePaymentOfCustomer
-                    {
-                        PaymentMethod = resolvedPaymentMethodEnum,
-                        WalletPhoneNumber = walletPhoneNumber,
-                        Currency = currency,
-                        Notes = notes
-                    };
-                    var onlinePaymentResult = await ProcessOnlinePayment(onlinePaymentDto, order, payment,lastpayment is not null? lastpayment.ProviderOrderId:0);
-                    if (!onlinePaymentResult.Success)
-                    {
-                        await transaction.RollbackAsync();
-                        return Result<PaymentResponseDto>.Fail(onlinePaymentResult.Message);
-                    }
-                  
-                    response = onlinePaymentResult.Data;
+                    await transaction.RollbackAsync();
+                    return Result<PaymentResponseDto>.Fail(onlinePaymentResult.Message);
                 }
+
+                var response = onlinePaymentResult.Data!;
               
                 var createdPayment = await _unitOfWork.Repository<Payment>().CreateAsync(payment);
                 // await _unitOfWork.CommitAsync();  // Removed intermediate commit
@@ -440,22 +539,16 @@ namespace Application.Services.PaymentServices
                         _logger.LogWarning("Failed to log user operation for Payment ID {Id}", createdPayment.Id);
                     }
                 }
-				await _unitOfWork.CommitAsync();
+                await _unitOfWork.CommitAsync();
                 await transaction.CommitAsync();
+
+                response!.Paymentid = createdPayment.Id;
 
                 _logger.LogInformation("Payment created successfully with ID {Id}", createdPayment.Id);
                 
-           
-                if (resolvedPaymentMethodEnum != PaymentMethodEnums.CashOnDelivery)
-                {
-                    _backgroundJobClient.Schedule(() =>
-                        CheckAndUpdatePaymentStatusAsync(createdPayment.Id),
-                        TimeSpan.FromMinutes(8));
-                }
-				else
-				{
-					_backgroundJobClient.Enqueue(() => _orderservices.ConfirmOrderAsync(order.Id, userid, true, false, null));
-				}
+                _backgroundJobClient.Schedule(() =>
+                    CheckAndUpdatePaymentStatusAsync(createdPayment.Id),
+                    TimeSpan.FromMinutes(8));
 
 				return Result<PaymentResponseDto>.Ok(response!);
             }
@@ -511,20 +604,16 @@ namespace Application.Services.PaymentServices
             }
         }
 
-        private async Task<Result<PaymentResponseDto>> ProcessOnlinePayment(CreatePaymentOfCustomer paymentdto, Domain.Models.Order order, Payment payment,long providerorderid)
+        private async Task<Result<PaymentResponseDto>> ProcessOnlinePayment(CreatePaymentOfCustomer paymentdto, Domain.Models.Order order, Payment payment)
         {
-            var expirationTime = order.CreatedAt?.AddHours(5);
+            var expirationTime = order.CreatedAt?.AddMinutes(30);
             
             if (expirationTime is null || expirationTime <= DateTime.UtcNow)
             {
                 return Result<PaymentResponseDto>.Fail("Order has expired.", 400);
             }
 
-            var remainingTime = expirationTime.Value - DateTime.UtcNow;
-
-            var maxTime = TimeSpan.FromMinutes(40); // Increased max time to be reasonable
-            int timeRemainingSeconds =
-                (int)Math.Min(remainingTime.TotalSeconds, maxTime.TotalSeconds);
+            const int intentionExpirationSeconds = 1200; // 20 minutes
 
             string? governorate = order.Governorate;
             string? city = order.City;
@@ -565,25 +654,28 @@ namespace Application.Services.PaymentServices
                 Governorate = governorate,
                 City = city,
                 Street = street,
-                
             };
 
-            var onlinePaymentResult = await _paymentProcessor.GetPaymentLinkAsync(createPayment, timeRemainingSeconds, providerorderid);
+            var intentionResult = await _paymobIntentionService.CreateIntentionAsync(createPayment, intentionExpirationSeconds);
 
-            if (!onlinePaymentResult.Success || onlinePaymentResult.Data == null)
+            if (!intentionResult.Success || intentionResult.Data == null)
             {
-                _logger.LogError("Failed to get payment link for order {OrderId}: {Error}", order.Id, onlinePaymentResult.Message);
-                return Result<PaymentResponseDto>.Fail(onlinePaymentResult.Message);
+                _logger.LogError("Failed to create Paymob intention for order {OrderId}: {Error}", order.Id, intentionResult.Message);
+                return Result<PaymentResponseDto>.Fail(intentionResult.Message ?? "Failed to initiate payment.");
             }
 
-            payment.ProviderOrderId = onlinePaymentResult.Data!.PaymobOrderId;
+            payment.IntentionId = intentionResult.Data.IntentionId;
+            payment.ProviderOrderId = intentionResult.Data.PaymobOrderId;
+            payment.ClientSecret = intentionResult.Data.ClientSecret;
+            payment.ExpiresAt = intentionResult.Data.ExpiresAtUtc;
+            payment.IntentionMethods = intentionResult.Data.PaymentMethodsSignature;
 
             return Result<PaymentResponseDto>.Ok(new PaymentResponseDto
             {
                 IsRedirectRequired = true,
-                RedirectUrl = onlinePaymentResult.Data.PaymentUrl,
+                RedirectUrl = intentionResult.Data.CheckoutUrl,
                 Message = "Redirect to the provided link to complete payment.",
-                ProviderOrderId = onlinePaymentResult.Data.PaymobOrderId
+                ProviderOrderId = intentionResult.Data.PaymobOrderId
             });
         }
 

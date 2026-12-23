@@ -13,6 +13,8 @@ namespace Application.DtoModels.OrderDtos
 		public string? Notes { get; set; }
 
 		public string? PromoCode { get; set; }
+
+		public PaymentType PaymentType { get; set; } = PaymentType.Online;
 	}
 
 	public class UpdateOrderStatusDto

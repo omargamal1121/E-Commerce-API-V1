@@ -1,4 +1,4 @@
-﻿using Domain.Enums;
+using Domain.Enums;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -21,6 +21,18 @@ namespace Domain.Models
 
 		[StringLength(200, ErrorMessage = "Private Key is too long.")]
 		public string? PrivateKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "API Key is too long.")]
+		public string? ApiKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "Secret Key is too long.")]
+		public string? SecretKey { get; set; }
+
+		[StringLength(500, ErrorMessage = "Notification URL is too long.")]
+		public string? NotificationUrl { get; set; }
+
+		[StringLength(500, ErrorMessage = "Redirection URL is too long.")]
+		public string? RedirectionUrl { get; set; }
 
 
 

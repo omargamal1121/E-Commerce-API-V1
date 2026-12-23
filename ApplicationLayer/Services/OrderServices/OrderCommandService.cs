@@ -256,6 +256,7 @@ namespace Application.Services.OrderServices
                     OrderNumber = orderNumber,
                     CustomerAddressId = orderDto.AddressId,
                     Status = OrderStatus.PendingPayment,
+                    PaymentType = orderDto.PaymentType,
                     SubtotalBeforeDiscount = subtotal,
                     Subtotal = subtotal,
                     DiscountAmount = promoDiscountAmount,
@@ -324,10 +325,13 @@ namespace Application.Services.OrderServices
                 #region Safe Background Job Scheduling (Post-Commit)
                 _backgroundJobClient.Enqueue(() => DeactivateZeroQuantityVariantsAsync(variantIds));
 
-                _backgroundJobClient.Schedule(
-                    () => ExpireUnpaidOrderInBackground(createdOrder.Id),
-                    TimeSpan.FromMinutes(5)
-                );
+                if (createdOrder.PaymentType == PaymentType.Online)
+                {
+                    _backgroundJobClient.Schedule(
+                        () => ExpireUnpaidOrderInBackground(createdOrder.Id),
+                        TimeSpan.FromMinutes(30)
+                    );
+                }
                 #endregion
 
                 #region Log User Operation (best-effort, Post-Commit)
@@ -862,6 +866,12 @@ namespace Application.Services.OrderServices
                 return;
             }
 
+            if (order.PaymentType == PaymentType.COD)
+            {
+                _logger.LogInformation("Expire skipped: order {OrderId} is COD", orderId);
+                return;
+            }
+
             if (order.Status != OrderStatus.PendingPayment)
             {
                 _logger.LogInformation("Expire skipped: order {OrderId} status is {Status}", orderId, order.Status);
@@ -880,7 +890,14 @@ namespace Application.Services.OrderServices
             {
                 await _unitOfWork.Order.LockOrderForUpdateAsync(order.Id);
 
-                order.Status = OrderStatus.PaymentExpired;
+                var lockedOrder = await _orderRepository.GetByIdAsync(orderId);
+                if (lockedOrder == null || lockedOrder.PaymentType == PaymentType.COD || lockedOrder.Status != OrderStatus.PendingPayment)
+                {
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                lockedOrder.Status = OrderStatus.PaymentExpired;
 
                 await _unitOfWork.CommitAsync();
                 await transaction.CommitAsync();
@@ -926,10 +943,11 @@ namespace Application.Services.OrderServices
                     return;
                 }
 
-                // Check for payment expiration transition if necessary
-                if (order.Status == OrderStatus.PendingPayment &&
+                // Check for payment expiration transition if necessary (Online orders only; 30 minutes)
+                if (order.PaymentType == PaymentType.Online &&
+                    order.Status == OrderStatus.PendingPayment &&
                     order.CreatedAt.HasValue &&
-                    order.CreatedAt.Value.AddHours(2) < DateTime.UtcNow)
+                    order.CreatedAt.Value.AddMinutes(30) < DateTime.UtcNow)
                 {
                     if (IsValidTransition(order.Status, OrderStatus.PaymentExpired))
                     {
@@ -1158,6 +1176,7 @@ namespace Application.Services.OrderServices
                     CustomerAddressId = null,
                     OrderNumber = orderNumber,
                     Status = OrderStatus.PendingPayment,
+                    PaymentType = orderDto.PaymentType,
                     SubtotalBeforeDiscount = subtotal,
                     Subtotal = subtotal,
                     DiscountAmount = promoDiscountAmount,
@@ -1210,10 +1229,13 @@ namespace Application.Services.OrderServices
 
                 // Safe Background Job Scheduling
                 _backgroundJobClient.Enqueue(() => DeactivateZeroQuantityVariantsAsync(variantIds));
-                _backgroundJobClient.Schedule(
-                    () => ExpireUnpaidOrderInBackground(createdOrder.Id),
-                    TimeSpan.FromMinutes(5)
-                );
+                if (createdOrder.PaymentType == PaymentType.Online)
+                {
+                    _backgroundJobClient.Schedule(
+                        () => ExpireUnpaidOrderInBackground(createdOrder.Id),
+                        TimeSpan.FromMinutes(30)
+                    );
+                }
 
                 await RemoveCacheAndRelated();
 

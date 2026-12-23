@@ -23,6 +23,7 @@ namespace E_Commerce.Registration.PaymentServices
             services.AddScoped<IPaymentWebhookService, PaymentWebhookService>();
             services.AddScoped<IPayMobServices, PayMobServices>();
             services.AddScoped<IPaymentProcessor,  PayMobServices>();
+            services.AddHttpClient<IPaymobIntentionService, PaymobIntentionService>();
 
             return services;
         }

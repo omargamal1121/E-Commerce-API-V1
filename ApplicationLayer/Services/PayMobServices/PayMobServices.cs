@@ -72,7 +72,7 @@ namespace Application.Services.PayMobServices
 				var apiKey = await _unitOfWork.Repository<PaymentProvider>()
 					.GetAll()
 					.Where(p => p.Provider == PaymentProviderEnums.Paymob)
-					.Select(p => p.PublicKey)
+					.Select(p => p.ApiKey)
 					.FirstOrDefaultAsync();
 
 				if (string.IsNullOrEmpty(apiKey))

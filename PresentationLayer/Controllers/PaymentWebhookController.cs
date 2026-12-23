@@ -1,49 +1,40 @@
-using Infrastructure.Interfaces;
-using Application.DtoModels.PaymentDtos;
-using Application.Interfaces;
 using Application.Services.PaymentWebhookService;
-using Infrastructure.Interfaces;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using System.Collections.Generic;
-using System.Security.Cryptography;
-using System.Text.Json;
+using System.Text;
 
 namespace E_Commerce.Controllers
 {
     [ApiController]
-    [Route("api/payments/webhook/paymob")] // adjust route as needed
+    [Route("api/payments/webhook/paymob")]
     public class PaymentWebhookController : ControllerBase
     {
-        private readonly IUnitOfWork _unitOfWork;
         private readonly ILogger<PaymentWebhookController> _logger;
         private readonly IPaymentWebhookService _paymentWebhookService;
 
-        public PaymentWebhookController(IUnitOfWork unitOfWork, ILogger<PaymentWebhookController> logger, IPaymentWebhookService paymentWebhookService)
+        public PaymentWebhookController(ILogger<PaymentWebhookController> logger, IPaymentWebhookService paymentWebhookService)
         {
-            _unitOfWork = unitOfWork;
             _logger = logger;
             _paymentWebhookService = paymentWebhookService;
         }
 
         [HttpPost]
-        public async Task<IActionResult> Receive(
-            [FromQuery] string? hmac, 
-            [FromBody] PaymobWebhookDto? payload)
-         {
+        public async Task<IActionResult> Receive([FromQuery] string? hmac)
+        {
             try
             {
-                
                 if (string.IsNullOrWhiteSpace(hmac))
                 {
                     return BadRequest("Missing HMAC parameter");
                 }
 
-                if (payload == null)
+                using var reader = new StreamReader(Request.Body, Encoding.UTF8);
+                string rawBody = await reader.ReadToEndAsync();
+                if (string.IsNullOrWhiteSpace(rawBody))
                 {
                     return BadRequest("Invalid payload");
                 }
-                bool success = await _paymentWebhookService.HandlePaymobAsync(payload, hmac);
+
+                bool success = await _paymentWebhookService.HandlePaymobAsync(rawBody, hmac);
 
                 return success ? Ok() : BadRequest("Webhook processing failed");
             }

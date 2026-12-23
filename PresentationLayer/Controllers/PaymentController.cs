@@ -53,6 +53,36 @@ namespace E_Commerce.Controllers
 		}
 
 		/// <summary>
+		/// Initiate payment or COD confirmation for an order (uses Order.PaymentType)
+		/// POST /api/payment/checkout
+		/// </summary>
+		[EnableRateLimiting("payment")]
+		[HttpPost("checkout")]
+		[AllowAnonymous]
+		public async Task<ActionResult<ApiResponse<PaymentResponseDto>>> Checkout([FromBody] CreateOrderPaymentDto paymentRequest)
+		{
+			try
+			{
+				if (!ModelState.IsValid)
+				{
+					var errors = GetModelErrors();
+					_logger.LogWarning($"ModelState errors: {string.Join(", ", errors)}");
+					return BadRequest(ApiResponse<PaymentResponseDto>.CreateErrorResponse("Invalid Data", new ErrorResponse("Invalid Data", errors), 400));
+				}
+
+				_logger.LogInformation("Executing Checkout for order: {OrderNumber}", paymentRequest.OrderNumber);
+				var userId = GetUserId();
+				var result = await _paymentServices.CreateOrderPaymentAsync(paymentRequest.OrderNumber, paymentRequest.Currency, paymentRequest.Notes, userId);
+				return HandleResult(result, nameof(Checkout), result.Data?.Paymentid);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError($"Error in Checkout: {ex.Message}");
+				return StatusCode(500, ApiResponse<PaymentResponseDto>.CreateErrorResponse("Server Error", new ErrorResponse("Server Error", "An error occurred while creating the payment"), 500));
+			}
+		}
+
+		/// <summary>
 		/// Create payment for order using payment method ID (RESTful)
 		/// POST /api/payment/by-method-id
 		/// </summary>
@@ -70,7 +100,7 @@ namespace E_Commerce.Controllers
 					return BadRequest(ApiResponse<PaymentResponseDto>.CreateErrorResponse("Invalid Data", new ErrorResponse("Invalid Data", errors), 400));
 				}
 
-				_logger.LogInformation($"Executing CreatePaymentByMethodId for order: {paymentRequest.OrderNumber}, methodId: {paymentRequest.PaymentDetails.PaymentMethodId}");
+				_logger.LogInformation("Executing CreatePaymentByMethodId for order: {OrderNumber}", paymentRequest.OrderNumber);
 				var userId = GetUserId();
 				var result = await _paymentServices.CreatePaymentByMethodId(paymentRequest.OrderNumber, paymentRequest.PaymentDetails, userId);
 				return HandleResult(result, nameof(CreatePaymentByMethodId), result.Data?.Paymentid);

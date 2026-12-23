@@ -135,7 +135,8 @@ namespace ApplicationLayer.Tests.Services.OrderServices
         private async Task<(Order order, Payment payment)> SeedOrderAndPaymentAsync(
             OrderStatus orderStatus = OrderStatus.PendingPayment,
             PaymentStatus paymentStatus = PaymentStatus.Pending,
-            DateTime? restockedAt = null)
+            DateTime? restockedAt = null,
+            DateTime? createdAt = null)
         {
             var provider = new PaymentProvider
             {
@@ -165,7 +166,7 @@ namespace ApplicationLayer.Tests.Services.OrderServices
                 Subtotal = 100m,
                 Total = 100m,
                 RestockedAt = restockedAt,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = createdAt ?? DateTime.UtcNow
             };
             _dbContext.Orders.Add(order);
             await _dbContext.SaveChangesAsync();
@@ -209,7 +210,8 @@ namespace ApplicationLayer.Tests.Services.OrderServices
         {
             var (order, payment) = await SeedOrderAndPaymentAsync(
                 orderStatus: OrderStatus.PendingPayment,
-                paymentStatus: PaymentStatus.Pending);
+                paymentStatus: PaymentStatus.Pending,
+                createdAt: DateTime.UtcNow.AddMinutes(-35));
 
             _mockPaymentProcessor
                 .Setup(p => p.GetPaymentStatusAsync(payment.ProviderOrderId))

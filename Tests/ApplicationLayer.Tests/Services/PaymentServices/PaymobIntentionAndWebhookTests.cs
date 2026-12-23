@@ -418,6 +418,79 @@ namespace ApplicationLayer.Tests.Services.PaymentServices
             Assert.Equal(OrderStatus.PaymentExpired, reloadedOrder!.Status);
         }
 
+        [Fact]
+        public async Task CheckAndUpdatePaymentStatusAsync_DoesNotExpireActiveIntention_AndRestocksWhenExpired()
+        {
+            // 1. Active intention (< 20 min) & active order (< 30 min) -> Unpaid must NOT expire order or fail payment
+            var (provider, _, _, activeOrder) = await SeedBaseAsync(
+                orderTotal: 250m,
+                createdAt: DateTime.UtcNow.AddMinutes(-8));
+
+            var activePayment = new Payment
+            {
+                OrderId = activeOrder.Id,
+                PaymentMethodId = null,
+                PaymentProviderId = provider.Id,
+                Amount = 250m,
+                Status = PaymentStatus.Pending,
+                IntentionId = "pi_active_check",
+                ProviderOrderId = 999333,
+                ClientSecret = "csk_active_check",
+                ExpiresAt = DateTime.UtcNow.AddMinutes(12),
+                CreatedAt = DateTime.UtcNow.AddMinutes(-8)
+            };
+            _dbContext.Payments.Add(activePayment);
+            await _dbContext.SaveChangesAsync();
+
+            _mockPaymentProcessor
+                .Setup(p => p.GetPaymentStatusAsync(999333))
+                .ReturnsAsync(Result<PayMobServices.PaymobPaymentStatusDto>.Ok(
+                    new PayMobServices.PaymobPaymentStatusDto { Status = "Unpaid" }));
+
+            await _paymentServices.CheckAndUpdatePaymentStatusAsync(activePayment.Id);
+
+            _dbContext.ChangeTracker.Clear();
+            Assert.Equal(PaymentStatus.Pending, (await _dbContext.Payments.FindAsync(activePayment.Id))!.Status);
+            Assert.Equal(OrderStatus.PendingPayment, (await _dbContext.Orders.FindAsync(activeOrder.Id))!.Status);
+
+            // 2. Expired order (> 30 min) -> Unpaid marks Payment Failed, Order PaymentExpired, and enqueues restock
+            var (_, _, _, expiredOrder) = await SeedBaseAsync(
+                orderTotal: 250m,
+                createdAt: DateTime.UtcNow.AddMinutes(-35));
+
+            var expiredPayment = new Payment
+            {
+                OrderId = expiredOrder.Id,
+                PaymentMethodId = null,
+                PaymentProviderId = provider.Id,
+                Amount = 250m,
+                Status = PaymentStatus.Pending,
+                IntentionId = "pi_expired_check",
+                ProviderOrderId = 999444,
+                ClientSecret = "csk_expired_check",
+                ExpiresAt = DateTime.UtcNow.AddMinutes(-15),
+                CreatedAt = DateTime.UtcNow.AddMinutes(-35)
+            };
+            _dbContext.Payments.Add(expiredPayment);
+            await _dbContext.SaveChangesAsync();
+
+            _mockPaymentProcessor
+                .Setup(p => p.GetPaymentStatusAsync(999444))
+                .ReturnsAsync(Result<PayMobServices.PaymobPaymentStatusDto>.Ok(
+                    new PayMobServices.PaymobPaymentStatusDto { Status = "Unpaid" }));
+
+            await _paymentServices.CheckAndUpdatePaymentStatusAsync(expiredPayment.Id);
+
+            _dbContext.ChangeTracker.Clear();
+            Assert.Equal(PaymentStatus.Failed, (await _dbContext.Payments.FindAsync(expiredPayment.Id))!.Status);
+            Assert.Equal(OrderStatus.PaymentExpired, (await _dbContext.Orders.FindAsync(expiredOrder.Id))!.Status);
+            _mockBackgroundJobs.Verify(
+                j => j.Create(
+                    It.Is<Hangfire.Common.Job>(job => job.Method.Name == nameof(IOrderServices.RestockOrderItemsInBackground)),
+                    It.IsAny<Hangfire.States.IState>()),
+                Times.Once);
+        }
+
         private static string BuildPaymobWebhookJson(
             int txnId,
             long paymobOrderId,

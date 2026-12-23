@@ -346,16 +346,24 @@ namespace Application.Services.PaymentServices
                 if (order.PaymentType == PaymentType.Online &&
                     (order.Status == OrderStatus.PaymentExpired || order.CreatedAt?.AddMinutes(30) <= DateTime.UtcNow))
                 {
+                    bool transitionedToExpired = false;
                     if (order.Status == OrderStatus.PendingPayment)
                     {
                         order.Status = OrderStatus.PaymentExpired;
                         await _unitOfWork.CommitAsync();
                         await transaction.CommitAsync();
+                        transitionedToExpired = true;
                     }
                     else
                     {
                         await transaction.RollbackAsync();
                     }
+
+                    if (transitionedToExpired)
+                    {
+                        _backgroundJobClient.Enqueue(() => _orderservices.RestockOrderItemsInBackground(order.Id));
+                    }
+
                     return Result<PaymentResponseDto>.Fail("Order expired. Please create a new order.", 400);
                 }
 
@@ -548,7 +556,7 @@ namespace Application.Services.PaymentServices
                 
                 _backgroundJobClient.Schedule(() =>
                     CheckAndUpdatePaymentStatusAsync(createdPayment.Id),
-                    TimeSpan.FromMinutes(8));
+                    TimeSpan.FromMinutes(21));
 
 				return Result<PaymentResponseDto>.Ok(response!);
             }
@@ -700,6 +708,15 @@ namespace Application.Services.PaymentServices
                 if (payment.Status != PaymentStatus.Pending)
                 {
                     _logger.LogInformation("Payment {PaymentId} is not pending (current status: {Status})", paymentId, payment.Status);
+                    await transaction.RollbackAsync();
+                    return;
+                }
+
+                var order = await _unitOfWork.Repository<Domain.Models.Order>().GetByIdAsync(payment.OrderId);
+                if (order == null || order.PaymentType == PaymentType.COD)
+                {
+                    _logger.LogInformation("Skipping status check for payment {PaymentId}: order missing or COD", paymentId);
+                    await transaction.RollbackAsync();
                     return;
                 }
 
@@ -708,6 +725,7 @@ namespace Application.Services.PaymentServices
                 if (!statusResponse.Success || statusResponse.Data == null)
                 {
                     _logger.LogWarning("Failed to fetch status for payment {PaymentId}: {Error}", paymentId, statusResponse.Message);
+                    await transaction.RollbackAsync();
                     return;
                 }
 
@@ -727,17 +745,55 @@ namespace Application.Services.PaymentServices
                     return;
                 }
 
+                if (newStatus == PaymentStatus.Failed)
+                {
+                    bool isIntentionExpired = !payment.ExpiresAt.HasValue || payment.ExpiresAt.Value <= DateTime.UtcNow;
+                    bool isOrderExpired = !order.CreatedAt.HasValue || order.CreatedAt.Value.AddMinutes(30) <= DateTime.UtcNow;
+
+                    if (!isIntentionExpired && !isOrderExpired)
+                    {
+                        _logger.LogInformation(
+                            "Payment {PaymentId} is still within active intention/order window; keeping Pending for retry.",
+                            paymentId);
+                        await transaction.RollbackAsync();
+                        return;
+                    }
+
+                    payment.Status = PaymentStatus.Failed;
+                    payment.ModifiedAt = DateTime.UtcNow;
+
+                    bool shouldExpireOrder = isOrderExpired && order.Status == OrderStatus.PendingPayment;
+                    if (shouldExpireOrder)
+                    {
+                        var expireResult = await _orderservices.UpdateOrderAfterPaid(payment.OrderId, OrderStatus.PaymentExpired);
+                        if (!expireResult.Success)
+                        {
+                            _logger.LogError("Failed to expire order {OrderId} for payment {PaymentId}", payment.OrderId, paymentId);
+                            await transaction.RollbackAsync();
+                            return;
+                        }
+                    }
+
+                    await _unitOfWork.CommitAsync();
+                    await transaction.CommitAsync();
+
+                    if (shouldExpireOrder)
+                    {
+                        _backgroundJobClient.Enqueue(() => _orderservices.RestockOrderItemsInBackground(payment.OrderId));
+                    }
+
+                    _ = RemoveCacheAndRelated();
+                    _logger.LogInformation("Payment {PaymentId} marked Failed (OrderExpired={OrderExpired})", paymentId, shouldExpireOrder);
+                    return;
+                }
+
                 payment.Status = newStatus;
                 payment.ModifiedAt = DateTime.UtcNow;
-                
-                var orderStatus = newStatus == PaymentStatus.Completed
-                    ? OrderStatus.Confirmed
-                    : OrderStatus.PaymentExpired;
 
-                var orderUpdateResult = await _orderservices.UpdateOrderAfterPaid(payment.OrderId, orderStatus);
+                var orderUpdateResult = await _orderservices.UpdateOrderAfterPaid(payment.OrderId, OrderStatus.Confirmed);
                 if (!orderUpdateResult.Success)
                 {
-                    _logger.LogError("Failed to update order status to {Status} for payment {PaymentId}", orderStatus, paymentId);
+                    _logger.LogError("Failed to update order status to Confirmed for payment {PaymentId}", paymentId);
                     await transaction.RollbackAsync();
                     return;
                 }

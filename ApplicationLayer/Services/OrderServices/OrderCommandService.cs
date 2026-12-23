@@ -634,6 +634,16 @@ namespace Application.Services.OrderServices
             
                 await _unitOfWork.CommitAsync();
                 await transaction.CommitAsync();
+
+                if (target is OrderStatus.PaymentExpired
+                    or OrderStatus.Returned
+                    or OrderStatus.Refunded
+                    or OrderStatus.CancelledByAdmin
+                    or OrderStatus.CancelledByUser)
+                {
+                    _backgroundJobClient.Enqueue(() => RestockOrderItemsInBackground(orderId));
+                }
+
 				await RemoveCacheAndRelated();
 
 				return Result<bool>.Ok(true, successMessage, 200);
@@ -961,10 +971,12 @@ namespace Application.Services.OrderServices
                     }
                 }
 
-                // Allow restock only if status is cancelled or expired
-                if (order.Status != OrderStatus.CancelledByAdmin &&
-                    order.Status != OrderStatus.CancelledByUser &&
-                    order.Status != OrderStatus.PaymentExpired)
+                // Allow restock only if status is cancelled, expired, returned, or refunded
+                if (order.Status is not (OrderStatus.CancelledByAdmin
+                    or OrderStatus.CancelledByUser
+                    or OrderStatus.PaymentExpired
+                    or OrderStatus.Returned
+                    or OrderStatus.Refunded))
                 {
                     _logger.LogInformation("Restock skipped: order {OrderId} status is {Status}", orderId, order.Status);
                     await transaction.RollbackAsync();
